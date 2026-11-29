@@ -22,6 +22,7 @@ import com.example.data.UserPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,19 +52,19 @@ class ChatViewModel(private val container: MEndContainer) : ViewModel() {
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     val sessions: StateFlow<List<ChatSession>> = container.sessionRepository.observeSessions()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val providers: StateFlow<List<AiProviderConfig>> = container.providerRepository.observeProviders()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val skills: StateFlow<List<SkillDefinition>> = container.skillRepository.observeSkills()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServers: StateFlow<List<McpServerConfig>> = container.mcpClientManager.observeServers()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val preferences: StateFlow<UserPreferences> = container.preferencesRepository.preferences
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
@@ -251,20 +252,28 @@ class ChatViewModel(private val container: MEndContainer) : ViewModel() {
         )
     }
 
+    fun onProviderDeleted(providerId: String) {
+        val current = _uiState.value.currentSession ?: return
+        if (current.providerId != providerId) return
+        viewModelScope.launch {
+            val fallback = container.providerRepository.getProvider("builtin_firebase_gemini")
+            val updated = current.copy(
+                providerId = fallback?.id ?: "builtin_firebase_gemini",
+                modelId = fallback?.selectedModelId?.ifBlank { "gemini-3.8-flash" } ?: "gemini-3.8-flash"
+            )
+            _uiState.value = _uiState.value.copy(
+                currentSession = updated,
+                infoBanner = "Previous provider deleted; switched session to ${fallback?.name ?: "Built-in Gemini"}."
+            )
+            container.sessionRepository.updateSessionMetadata(updated)
+        }
+    }
+
     fun sendPrompt(rawPrompt: String) {
         val text = rawPrompt.trim()
         val atts = _uiState.value.pendingAttachments
         if (text.isBlank() && atts.isEmpty()) return
-        val session = _uiState.value.currentSession ?: return
         if (_uiState.value.isGenerating) return
-
-        val userMsg = ChatMessage(
-            id = "msg_${UUID.randomUUID().toString().take(12)}",
-            sessionId = session.id,
-            role = MessageRole.USER,
-            content = text.ifBlank { "Analyze the attached content." },
-            attachments = atts
-        )
 
         _uiState.value = _uiState.value.copy(
             pendingAttachments = emptyList(),
@@ -273,6 +282,25 @@ class ChatViewModel(private val container: MEndContainer) : ViewModel() {
         )
 
         viewModelScope.launch {
+            val session = _uiState.value.currentSession ?: run {
+                container.initializeDefaults()
+                val prefs = container.preferencesRepository.preferences.first()
+                container.sessionRepository.getOrRecoverSession(
+                    preferredSessionId = prefs.activeSessionId,
+                    defaultProviderId = prefs.defaultProviderId,
+                    defaultModelId = prefs.defaultModelId,
+                    defaultSkillId = prefs.defaultSkillId,
+                    workspaceName = prefs.safWorkspaceName.ifBlank { "DefaultProject" },
+                    workspaceUri = prefs.safWorkspaceUri.ifBlank { null }
+                ).also { activateSession(it) }
+            }
+            val userMsg = ChatMessage(
+                id = "msg_${UUID.randomUUID().toString().take(12)}",
+                sessionId = session.id,
+                role = MessageRole.USER,
+                content = text.ifBlank { "Analyze the attached content." },
+                attachments = atts
+            )
             container.sessionRepository.saveMessage(userMsg)
             runInferenceLoop(session)
         }
@@ -281,26 +309,32 @@ class ChatViewModel(private val container: MEndContainer) : ViewModel() {
     fun editAndResendPrompt(message: ChatMessage, updatedContent: String) {
         val session = _uiState.value.currentSession ?: return
         if (updatedContent.isBlank()) return
-        if (_uiState.value.isGenerating) stopGeneration()
         viewModelScope.launch {
+            if (_uiState.value.isGenerating) {
+                generationJob?.cancelAndJoin()
+                stopGeneration()
+            }
             container.sessionRepository.deleteMessagesFrom(session.id, message.timestamp)
             container.sessionRepository.saveMessage(
                 message.copy(content = updatedContent.trim(), timestamp = System.currentTimeMillis())
             )
-            runInferenceLoop(session)
+            runInferenceLoop(_uiState.value.currentSession ?: session)
         }
     }
 
     fun regenerateLastResponse() {
         val session = _uiState.value.currentSession ?: return
-        if (_uiState.value.isGenerating) stopGeneration()
         viewModelScope.launch {
+            if (_uiState.value.isGenerating) {
+                generationJob?.cancelAndJoin()
+                stopGeneration()
+            }
             val msgs = container.sessionRepository.getMessages(session.id)
             val lastAssistant = msgs.lastOrNull { it.role == MessageRole.ASSISTANT }
             if (lastAssistant != null) {
                 container.sessionRepository.deleteMessagesFrom(session.id, lastAssistant.timestamp)
             }
-            runInferenceLoop(session)
+            runInferenceLoop(_uiState.value.currentSession ?: session)
         }
     }
 
@@ -346,13 +380,20 @@ class ChatViewModel(private val container: MEndContainer) : ViewModel() {
     private fun runInferenceLoop(session: ChatSession) {
         generationJob?.cancel()
         generationJob = viewModelScope.launch {
-            val prefs = preferences.value
-            val provider = providers.value.firstOrNull { it.id == session.providerId }
+            val prefs = container.preferencesRepository.preferences.first()
+            val requestedProvider = container.providerRepository.getProvider(session.providerId)
+            val provider = requestedProvider
+                ?: container.providerRepository.getProvider(prefs.defaultProviderId)
                 ?: container.providerRepository.getProvider("builtin_firebase_gemini")
                 ?: return@launch
-            val modelId = session.modelId.ifBlank { provider.selectedModelId }.ifBlank { "gemini-3.8-flash" }
-            val activeSkill = skills.value.firstOrNull { it.id == session.activeSkillId }
-            val activeMcp = mcpServers.value
+            val modelId = if (requestedProvider != null) {
+                session.modelId.ifBlank { provider.selectedModelId }.ifBlank { "gemini-3.8-flash" }
+            } else {
+                provider.selectedModelId.ifBlank { "gemini-3.8-flash" }
+            }
+            val activeSkill = container.skillRepository.getSkill(session.activeSkillId)
+                ?: skills.value.firstOrNull { it.id == session.activeSkillId }
+            val activeMcp = container.mcpClientManager.getConnectedServers()
             val availableTools = container.toolExecutionEngine.collectAvailableTools(activeSkill, activeMcp)
 
             val systemPrompt = buildSystemPrompt(session, activeSkill, prefs)

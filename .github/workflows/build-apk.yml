@@ -1,13 +1,19 @@
-name: Build Android APK
+name: Build Android APK & Release
 
 on:
   push:
     branches:
+      - main
       - ci/apk-build
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,19 +45,35 @@ jobs:
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           keytool -genkeypair -v -keystore my-upload-key.jks -storepass "mendrelease123" -alias upload -keypass "mendrelease123" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Hackerwibes,O=Hackerwibes,C=US"
 
-      - name: Build Debug and Release APKs
+      - name: Run Unit Tests & Build Debug/Release APKs
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: mendrelease123
           KEY_PASSWORD: mendrelease123
         run: |
-          gradle assembleDebug assembleRelease --no-daemon --stacktrace
+          gradle testDebugUnitTest assembleDebug assembleRelease --no-daemon --stacktrace
           ls -lh app/build/outputs/apk/debug/ app/build/outputs/apk/release/
+
+      - name: Prepare Release APK Assets
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk release-assets/M-END-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/M-END-debug.apk
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: mend-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          path: release-assets/*.apk
+
+      - name: Create GitHub Release with APKs
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" \
+            release-assets/M-END-release.apk \
+            release-assets/M-END-debug.apk \
+            --title "M-END $TAG" \
+            --notes "Automated build from commit ${GITHUB_SHA::7}. Includes fixes for custom AI provider routing, Firebase initialization fallback, glassmorphism text/icon contrast, top-bar selector layout, SAF nested folder/file handling, and APK parser hardening."

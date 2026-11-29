@@ -209,15 +209,27 @@ fun AiProvidersScreen(
                     }
                 }
 
+                if (!prov.isDefault && prov.selectedModelId.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    GlassOutlinedButton(
+                        text = "Use '${prov.selectedModelId}' as Default",
+                        icon = Icons.Outlined.CheckCircle,
+                        onClick = { onSelectModel(prov.id, prov.selectedModelId, true) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 if (prov.availableModels.isNotEmpty()) {
+                    var showAllModels by remember(prov.id) { mutableStateOf(false) }
                     Spacer(Modifier.height(10.dp))
                     Text("Available Models (tap to select & set default):", style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(6.dp))
+                    val visibleModels = if (showAllModels) prov.availableModels else prov.availableModels.take(16)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        prov.availableModels.take(16).forEach { model ->
+                        visibleModels.forEach { model ->
                             val isSel = model.id == prov.selectedModelId
                             AssistChip(
                                 onClick = { onSelectModel(prov.id, model.id, true) },
@@ -228,6 +240,14 @@ fun AiProvidersScreen(
                                         color = if (isSel) tokens.accentCyan else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
+                            )
+                        }
+                    }
+                    if (prov.availableModels.size > 16) {
+                        TextButton(onClick = { showAllModels = !showAllModels }) {
+                            Text(
+                                if (showAllModels) "Show fewer models" else "Show all ${prov.availableModels.size} models",
+                                color = tokens.accentCyan
                             )
                         }
                     }
@@ -269,20 +289,20 @@ private fun ProviderEditorDialog(
     onSave: (String, AiProviderFormat, String, String, String, String, String, Float, Int, Boolean, Boolean, Boolean) -> Unit
 ) {
     val tokens = LocalGlassTokens.current
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var format by remember {
+    var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var format by remember(initial?.id) {
         mutableStateOf(
             if (initial == null || initial.format == AiProviderFormat.FIREBASE_GEMINI) AiProviderFormat.OPENAI_COMPATIBLE else initial.format
         )
     }
-    var baseUrl by remember { mutableStateOf(initial?.baseUrl ?: "https://api.openai.com/v1") }
-    var apiKey by remember { mutableStateOf("") }
-    var discovery by remember { mutableStateOf(initial?.modelDiscoveryEndpoint ?: "/models") }
-    var modelId by remember { mutableStateOf(initial?.selectedModelId ?: "gpt-4o-mini") }
-    var customHeaders by remember { mutableStateOf(initial?.customHeadersJson ?: "{}") }
-    var streaming by remember { mutableStateOf(initial?.supportsStreaming ?: true) }
-    var tools by remember { mutableStateOf(initial?.supportsTools ?: true) }
-    var multimodal by remember { mutableStateOf(initial?.supportsMultimodal ?: false) }
+    var baseUrl by remember(initial?.id) { mutableStateOf(initial?.baseUrl ?: "https://api.openai.com/v1") }
+    var apiKey by remember(initial?.id) { mutableStateOf("") }
+    var discovery by remember(initial?.id) { mutableStateOf(initial?.modelDiscoveryEndpoint ?: "/models") }
+    var modelId by remember(initial?.id) { mutableStateOf(initial?.selectedModelId ?: "gpt-4o-mini") }
+    var customHeaders by remember(initial?.id) { mutableStateOf(initial?.customHeadersJson ?: "{}") }
+    var streaming by remember(initial?.id) { mutableStateOf(initial?.supportsStreaming ?: true) }
+    var tools by remember(initial?.id) { mutableStateOf(initial?.supportsTools ?: true) }
+    var multimodal by remember(initial?.id) { mutableStateOf(initial?.supportsMultimodal ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -306,7 +326,26 @@ private fun ProviderEditorDialog(
                         AiProviderFormat.GEMINI_REST
                     ).forEach { fmt ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = format == fmt, onClick = { format = fmt })
+                            RadioButton(selected = format == fmt, onClick = {
+                                format = fmt
+                                if (initial == null) {
+                                    when (fmt) {
+                                        AiProviderFormat.OPENAI_COMPATIBLE -> {
+                                            if (baseUrl.contains("anthropic") || baseUrl.contains("generativelanguage")) baseUrl = "https://api.openai.com/v1"
+                                            if (modelId.startsWith("claude") || modelId.startsWith("gemini")) modelId = "gpt-4o-mini"
+                                        }
+                                        AiProviderFormat.ANTHROPIC_MESSAGES -> {
+                                            if (baseUrl.contains("openai") || baseUrl.contains("generativelanguage")) baseUrl = "https://api.anthropic.com/v1"
+                                            if (modelId.startsWith("gpt") || modelId.startsWith("gemini")) modelId = "claude-3-5-sonnet-latest"
+                                        }
+                                        AiProviderFormat.GEMINI_REST -> {
+                                            if (baseUrl.contains("openai") || baseUrl.contains("anthropic")) baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+                                            if (modelId.startsWith("gpt") || modelId.startsWith("claude")) modelId = "gemini-2.5-flash"
+                                        }
+                                        AiProviderFormat.FIREBASE_GEMINI -> Unit
+                                    }
+                                }
+                            })
                             Text(fmt.displayName, style = MaterialTheme.typography.bodySmall)
                         }
                     }

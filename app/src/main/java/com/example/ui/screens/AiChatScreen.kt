@@ -107,7 +107,7 @@ fun AiChatScreen(
     onUpdateSearch: (String) -> Unit,
     onExportMarkdown: suspend () -> String,
     onSpeakText: (String) -> Unit,
-    onStartVoiceInput: () -> Unit,
+    onStartVoiceInput: ((String) -> Unit) -> Unit,
     onStopVoiceInput: () -> Unit,
     onClearBanners: () -> Unit
 ) {
@@ -139,7 +139,7 @@ fun AiChatScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) onStartVoiceInput()
+        if (granted) onStartVoiceInput { transcript -> inputText = transcript }
         else Toast.makeText(context, "Microphone permission denied.", Toast.LENGTH_SHORT).show()
     }
 
@@ -180,15 +180,18 @@ fun AiChatScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box {
+                Box(modifier = Modifier.weight(1f)) {
                     Surface(
                         onClick = { showModelMenu = true },
                         shape = RoundedCornerShape(10.dp),
                         color = tokens.glassElevated,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, tokens.glassActiveBorder),
-                        modifier = Modifier.testTag("chat_model_selector")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_model_selector")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -204,8 +207,10 @@ fun AiChatScreen(
                             Text(
                                 text = activeSession?.modelId?.ifBlank { activeProvider?.selectedModelId } ?: "gemini-3.8-flash",
                                 style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
@@ -238,15 +243,14 @@ fun AiChatScreen(
                     }
                 }
 
-                Spacer(Modifier.width(6.dp))
-
                 Surface(
                     onClick = { showSkillSheet = true },
                     shape = RoundedCornerShape(10.dp),
                     color = tokens.glassElevated,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, tokens.glassBorder),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.85f)
                         .testTag("chat_skill_selector")
                 ) {
                     Row(
@@ -263,15 +267,17 @@ fun AiChatScreen(
                         Text(
                             text = activeSkill?.name ?: "Core Skill",
                             style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
 
                 IconButton(
                     onClick = { showSearchBar = !showSearchBar },
-                    modifier = Modifier.size(40.dp).testTag("chat_search_toggle")
+                    modifier = Modifier.size(36.dp).testTag("chat_search_toggle")
                 ) {
                     Icon(Icons.Outlined.Search, contentDescription = "Search chat")
                 }
@@ -283,19 +289,19 @@ fun AiChatScreen(
                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT, activeSession?.title ?: "M-END Chat")
-                                putExtra(Intent.EXTRA_TEXT, md)
+                                putExtra(Intent.EXTRA_TEXT, md.take(90_000))
                             }
                             context.startActivity(Intent.createChooser(sendIntent, "Export Conversation"))
                         }
                     },
-                    modifier = Modifier.size(40.dp).testTag("chat_export_button")
+                    modifier = Modifier.size(36.dp).testTag("chat_export_button")
                 ) {
                     Icon(Icons.Outlined.Share, contentDescription = "Export chat")
                 }
 
                 IconButton(
                     onClick = onNewConversation,
-                    modifier = Modifier.size(40.dp).testTag("chat_new_session_button")
+                    modifier = Modifier.size(36.dp).testTag("chat_new_session_button")
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = "New conversation")
                 }
@@ -474,13 +480,13 @@ fun AiChatScreen(
                     onClick = {
                         imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
-                    modifier = Modifier.size(44.dp).testTag("chat_attach_image_button")
+                    modifier = Modifier.size(36.dp).testTag("chat_attach_image_button")
                 ) {
                     Icon(Icons.Outlined.Image, contentDescription = "Attach image")
                 }
                 IconButton(
                     onClick = { filePicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.size(44.dp).testTag("chat_attach_file_button")
+                    modifier = Modifier.size(36.dp).testTag("chat_attach_file_button")
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = "Attach file")
                 }
@@ -502,10 +508,10 @@ fun AiChatScreen(
                                 context,
                                 Manifest.permission.RECORD_AUDIO
                             ) == PackageManager.PERMISSION_GRANTED
-                            if (granted) onStartVoiceInput() else showMicRationale = true
+                            if (granted) onStartVoiceInput { transcript -> inputText = transcript } else showMicRationale = true
                         }
                     },
-                    modifier = Modifier.size(44.dp).testTag("chat_voice_button")
+                    modifier = Modifier.size(36.dp).testTag("chat_voice_button")
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Mic,

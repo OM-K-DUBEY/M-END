@@ -96,6 +96,9 @@ interface McpDao {
     @Query("SELECT * FROM mcp_servers ORDER BY name ASC")
     fun observeServers(): Flow<List<McpServerEntity>>
 
+    @Query("SELECT * FROM mcp_servers")
+    suspend fun getAllServers(): List<McpServerEntity>
+
     @Query("SELECT * FROM mcp_servers WHERE id = :id LIMIT 1")
     suspend fun getServer(id: String): McpServerEntity?
 

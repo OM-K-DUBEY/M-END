@@ -1,5 +1,7 @@
 package com.example.aiprovider
 
+import android.content.Context
+import com.example.core.ensureFirebaseInitialized
 import com.example.core.model.AiModelInfo
 import com.example.core.model.AiProviderConfig
 import com.example.core.model.AiProviderFormat
@@ -23,7 +25,8 @@ class ProviderRepository(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val context: Context? = null
 ) {
 
     fun observeProviders(): Flow<List<AiProviderConfig>> =
@@ -190,8 +193,11 @@ class ProviderRepository(
             }
 
             runCatching {
+                val normalizedBase = provider.baseUrl.trimEnd('/')
+                    .removeSuffix("/chat/completions")
+                    .removeSuffix("/messages")
                 val endpointPath = provider.modelDiscoveryEndpoint.let {
-                    if (it.startsWith("http")) it else "${provider.baseUrl}/${it.trimStart('/')}"
+                    if (it.startsWith("http")) it else "$normalizedBase/${it.trimStart('/')}"
                 }
                 val reqBuilder = Request.Builder().url(endpointPath).get()
                 applyAuthAndHeaders(reqBuilder, provider, apiKey)
@@ -226,6 +232,11 @@ class ProviderRepository(
         val provider = providerDao.getProvider(providerId)?.toDomain()
             ?: return@withContext Result.failure(IllegalArgumentException("Provider not found."))
         if (provider.format == AiProviderFormat.FIREBASE_GEMINI) {
+            if (context != null && !ensureFirebaseInitialized(context)) {
+                val err = "FirebaseApp is not initialized (missing google-services.json). Add a Custom AI Provider or include google-services.json."
+                providerDao.upsertProvider(provider.copy(lastError = err).toEntity())
+                return@withContext Result.failure(IllegalStateException(err))
+            }
             providerDao.upsertProvider(provider.copy(lastVerifiedAt = System.currentTimeMillis(), lastError = null).toEntity())
             return@withContext Result.success("Firebase AI Logic configured with App Check attestation.")
         }
@@ -257,8 +268,28 @@ class ProviderRepository(
     }
 
     private fun parseModelsResponse(provider: AiProviderConfig, body: String): List<AiModelInfo> {
-        val root = JSONObject(body)
+        val trimmed = body.trim()
         val out = mutableListOf<AiModelInfo>()
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val id = m.optString("id").ifBlank { m.optString("name") }
+                if (id.isNotBlank()) {
+                    out += AiModelInfo(
+                        id = id,
+                        displayName = m.optString("display_name").ifBlank { m.optString("displayName").ifBlank { id } },
+                        providerId = provider.id,
+                        contextWindow = m.optInt("context_length", 0).takeIf { it > 0 },
+                        supportsStreaming = provider.supportsStreaming,
+                        supportsTools = provider.supportsTools,
+                        supportsVision = provider.supportsMultimodal
+                    )
+                }
+            }
+            return out
+        }
+        val root = JSONObject(trimmed)
         when {
             root.has("data") -> {
                 val arr = root.getJSONArray("data")

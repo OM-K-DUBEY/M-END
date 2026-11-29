@@ -24,6 +24,12 @@ class SkillRepository(
     fun observeSkills(): Flow<List<SkillDefinition>> =
         skillDao.observeSkills().map { list -> list.map { it.toDomain() } }
 
+    suspend fun getSkill(id: String): SkillDefinition? =
+        skillDao.getSkill(id)?.toDomain()
+
+    suspend fun getAllSkills(): List<SkillDefinition> =
+        skillDao.getAllSkills().map { it.toDomain() }
+
     fun observeLogs(): Flow<List<SkillExecutionLog>> =
         skillDao.observeLogs().map { list ->
             list.map {

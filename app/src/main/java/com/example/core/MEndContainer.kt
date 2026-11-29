@@ -24,7 +24,7 @@ class MEndContainer(context: Context) {
     val preferencesRepository: PreferencesRepository by lazy { PreferencesRepository(appContext) }
     val sessionRepository: SessionRepository by lazy { SessionRepository(database.sessionDao()) }
     val providerRepository: ProviderRepository by lazy {
-        ProviderRepository(database.providerDao(), cryptoVault)
+        ProviderRepository(database.providerDao(), cryptoVault, context = appContext)
     }
     val gitHubApiClient: GitHubApiClient by lazy { GitHubApiClient() }
     val skillRepository: SkillRepository by lazy {

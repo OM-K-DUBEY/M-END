@@ -183,7 +183,8 @@ fun SecurityLabScreen(
                             onClick = {
                                 runCatching {
                                     val exportDir = File(context.cacheDir, "exports").apply { if (!exists()) mkdirs() }
-                                    val outFile = File(exportDir, "${report.packageName}_audit.md")
+                                    val safePkg = report.packageName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                    val outFile = File(exportDir, "${safePkg}_audit.md")
                                     outFile.writeText(buildReportMarkdown(report))
                                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
                                     val share = Intent(Intent.ACTION_SEND).apply {
@@ -217,7 +218,8 @@ fun SecurityLabScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("AI-Assisted Security Review", style = MaterialTheme.typography.titleMedium)
+                                Text("AI-Assisted Security Review", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Spacer(Modifier.width(8.dp))
                                 GlassActionButton(
                                     text = if (uiState.isExplainingWithAi) "Analyzing..." else "Explain with AI",
                                     icon = Icons.Outlined.AutoAwesome,

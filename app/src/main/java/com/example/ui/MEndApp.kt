@@ -230,6 +230,7 @@ fun MEndApp(container: MEndContainer) {
 
                             Scaffold(
                                 containerColor = Color.Transparent,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                 topBar = {
                                     TopAppBar(
@@ -348,8 +349,10 @@ fun MEndApp(container: MEndContainer) {
                                             onUpdateSearch = chatViewModel::updateSearchQuery,
                                             onExportMarkdown = chatViewModel::exportCurrentSessionMarkdown,
                                             onSpeakText = intViewModel::speakText,
-                                            onStartVoiceInput = {
-                                                intViewModel.startVoiceListening { _, _ -> }
+                                            onStartVoiceInput = { onTranscript ->
+                                                intViewModel.startVoiceListening { _, transcript ->
+                                                    onTranscript(transcript)
+                                                }
                                             },
                                             onStopVoiceInput = intViewModel::stopVoiceListening,
                                             onClearBanners = chatViewModel::clearBanners
@@ -459,8 +462,16 @@ fun MEndApp(container: MEndContainer) {
                                             onSaveProvider = intViewModel::saveProvider,
                                             onTestConnection = intViewModel::testProviderConnection,
                                             onFetchModels = intViewModel::fetchModels,
-                                            onSelectModel = intViewModel::selectProviderModel,
-                                            onDeleteProvider = intViewModel::deleteProvider
+                                            onSelectModel = { pId, mId, setDef ->
+                                                intViewModel.selectProviderModel(pId, mId, setDef)
+                                                if (setDef) {
+                                                    chatViewModel.selectProviderAndModel(pId, mId)
+                                                }
+                                            },
+                                            onDeleteProvider = { pId ->
+                                                intViewModel.deleteProvider(pId)
+                                                chatViewModel.onProviderDeleted(pId)
+                                            }
                                         )
                                     }
 
@@ -512,6 +523,7 @@ fun MEndApp(container: MEndContainer) {
                                             onSetAnimationsEnabled = intViewModel::setAnimationsEnabled,
                                             onSetDefaultModel = { pId, mId ->
                                                 intViewModel.selectProviderModel(pId, mId, true)
+                                                chatViewModel.selectProviderAndModel(pId, mId)
                                             },
                                             onSetDefaultSkill = intViewModel::setDefaultSkill,
                                             onSetVoiceSettings = intViewModel::setVoiceSettings,

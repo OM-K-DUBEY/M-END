@@ -37,6 +37,9 @@ class McpClientManager(
     fun observeServers(): Flow<List<McpServerConfig>> =
         mcpDao.observeServers().map { list -> list.map { it.toDomain() } }
 
+    suspend fun getConnectedServers(): List<McpServerConfig> =
+        mcpDao.getAllServers().map { it.toDomain() }.filter { it.isConnected }
+
     fun observeHistory(): Flow<List<McpExecutionRecord>> =
         mcpDao.observeHistory().map { list ->
             list.map {

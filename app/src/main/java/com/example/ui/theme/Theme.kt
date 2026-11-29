@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -117,7 +118,10 @@ fun MEndTheme(
     val colorScheme = if (darkTheme) MEndDarkColorScheme else MEndLightColorScheme
     val glassTokens = if (darkTheme) DarkGlassTokens else LightGlassTokens
 
-    CompositionLocalProvider(LocalGlassTokens provides glassTokens) {
+    CompositionLocalProvider(
+        LocalGlassTokens provides glassTokens,
+        LocalContentColor provides colorScheme.onSurface
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = MEndTypography,

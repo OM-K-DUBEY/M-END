@@ -140,12 +140,13 @@ class WorkspaceManager(private val context: Context) {
     suspend fun createFolder(
         projectName: String,
         relativePath: String,
-        safTreeUri: String? = null
+        safTreeUri: String? = null,
+        safParentDocId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (!safTreeUri.isNullOrBlank()) {
                 val treeUri = Uri.parse(safTreeUri)
-                val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val parentDocId = safParentDocId?.takeIf { it.isNotBlank() } ?: DocumentsContract.getTreeDocumentId(treeUri)
                 val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
                 val parts = relativePath.split('/').map { sanitizeSegment(it) }.filter { it.isNotBlank() }
                 var currentParentUri = parentUri
@@ -174,14 +175,15 @@ class WorkspaceManager(private val context: Context) {
         projectName: String,
         relativePath: String,
         content: String,
-        safTreeUri: String? = null
+        safTreeUri: String? = null,
+        safParentDocId: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             if (!safTreeUri.isNullOrBlank()) {
                 val treeUri = Uri.parse(safTreeUri)
                 val fileName = relativePath.substringAfterLast('/')
                 val parentDir = relativePath.substringBeforeLast('/', "")
-                var parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                var parentDocId = safParentDocId?.takeIf { it.isNotBlank() } ?: DocumentsContract.getTreeDocumentId(treeUri)
                 if (parentDir.isNotBlank() && !parentDir.contains(':')) {
                     for (seg in parentDir.split('/').filter { it.isNotBlank() }) {
                         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
@@ -215,6 +217,19 @@ class WorkspaceManager(private val context: Context) {
                 file.writeText(content, Charsets.UTF_8)
                 "Saved '${file.relativeTo(root).path}' (${content.length} chars)."
             }
+        }
+    }
+
+    suspend fun writeSafDocumentUri(
+        uriString: String,
+        content: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetUri = Uri.parse(uriString)
+            context.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException("Could not open SAF output stream.")
+            "Saved (${content.length} chars) to SAF workspace."
         }
     }
 

@@ -75,25 +75,25 @@ class IntegrationsViewModel(private val container: MEndContainer) : ViewModel() 
     val voiceActionMessage: StateFlow<String?> = _voiceActionMessage.asStateFlow()
 
     val preferences: StateFlow<UserPreferences> = container.preferencesRepository.preferences
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
     val skills: StateFlow<List<SkillDefinition>> = container.skillRepository.observeSkills()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val skillLogs: StateFlow<List<SkillExecutionLog>> = container.skillRepository.observeLogs()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val providers: StateFlow<List<AiProviderConfig>> = container.providerRepository.observeProviders()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpServers: StateFlow<List<McpServerConfig>> = container.mcpClientManager.observeServers()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val mcpHistory: StateFlow<List<McpExecutionRecord>> = container.mcpClientManager.observeHistory()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val voiceHistory: StateFlow<List<VoiceCommandRecord>> = container.voiceController.history
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val isListening: StateFlow<Boolean> = container.voiceController.isListening
     val partialTranscript: StateFlow<String> = container.voiceController.partialTranscript

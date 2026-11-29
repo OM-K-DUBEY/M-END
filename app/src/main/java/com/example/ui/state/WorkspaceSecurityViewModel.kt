@@ -35,6 +35,7 @@ data class WorkspaceUiState(
     val currentRelativeDir: String = "",
     val safTreeUri: String? = null,
     val safFolderName: String? = null,
+    val safDirStack: List<String> = emptyList(),
     val nodes: List<WorkspaceNode> = emptyList(),
     val searchResults: List<WorkspaceNode> = emptyList(),
     val searchQuery: String = "",
@@ -74,7 +75,7 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
             .map { entities ->
                 entities.mapNotNull { container.apkAnalyzer.reportFromJson(it.reportJson) }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
         viewModelScope.launch {
@@ -144,6 +145,7 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
         _workspaceState.value = _workspaceState.value.copy(
             safTreeUri = uri.toString(),
             safFolderName = displayName,
+            safDirStack = emptyList(),
             currentRelativeDir = "",
             selectedFileNode = null,
             editorContent = "",
@@ -159,6 +161,7 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
         _workspaceState.value = _workspaceState.value.copy(
             safTreeUri = null,
             safFolderName = null,
+            safDirStack = emptyList(),
             currentRelativeDir = "",
             statusMessage = "Switched back to internal app workspace."
         )
@@ -170,8 +173,15 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
 
     fun navigateInto(node: WorkspaceNode) {
         if (node.isDirectory) {
-            _workspaceState.value = _workspaceState.value.copy(
+            val state = _workspaceState.value
+            val updatedStack = if (state.safTreeUri != null && state.currentRelativeDir.isNotBlank()) {
+                state.safDirStack + state.currentRelativeDir
+            } else {
+                state.safDirStack
+            }
+            _workspaceState.value = state.copy(
                 currentRelativeDir = node.relativePath,
+                safDirStack = updatedStack,
                 errorMessage = null
             )
             refreshWorkspace()
@@ -181,14 +191,18 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
     }
 
     fun navigateUp() {
-        val cur = _workspaceState.value.currentRelativeDir
+        val state = _workspaceState.value
+        val cur = state.currentRelativeDir
         if (cur.isBlank()) return
-        val parent = if (_workspaceState.value.safTreeUri != null) {
-            ""
+        if (state.safTreeUri != null) {
+            val stack = state.safDirStack
+            val parent = stack.lastOrNull() ?: ""
+            val nextStack = if (stack.isNotEmpty()) stack.dropLast(1) else emptyList()
+            _workspaceState.value = state.copy(currentRelativeDir = parent, safDirStack = nextStack)
         } else {
-            cur.substringBeforeLast('/', "")
+            val parent = cur.substringBeforeLast('/', "")
+            _workspaceState.value = state.copy(currentRelativeDir = parent)
         }
-        _workspaceState.value = _workspaceState.value.copy(currentRelativeDir = parent)
         refreshWorkspace()
     }
 
@@ -223,13 +237,17 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
         val state = _workspaceState.value
         val node = state.selectedFileNode ?: return
         viewModelScope.launch {
-            val target = if (node.isSafUri) node.name else node.relativePath
-            container.workspaceManager.writeFile(
-                projectName = state.currentProject,
-                relativePath = target,
-                content = state.editorContent,
-                safTreeUri = state.safTreeUri
-            ).onSuccess { msg ->
+            val res = if (node.isSafUri) {
+                container.workspaceManager.writeSafDocumentUri(node.uriString, state.editorContent)
+            } else {
+                container.workspaceManager.writeFile(
+                    projectName = state.currentProject,
+                    relativePath = node.relativePath,
+                    content = state.editorContent,
+                    safTreeUri = null
+                )
+            }
+            res.onSuccess { msg ->
                 _workspaceState.value = _workspaceState.value.copy(
                     editorDirty = false,
                     statusMessage = msg
@@ -249,7 +267,12 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
             "${state.currentRelativeDir}/${name.trim()}"
         }
         viewModelScope.launch {
-            container.workspaceManager.createFolder(state.currentProject, path, state.safTreeUri)
+            container.workspaceManager.createFolder(
+                projectName = state.currentProject,
+                relativePath = path,
+                safTreeUri = state.safTreeUri,
+                safParentDocId = if (state.safTreeUri != null) state.currentRelativeDir else null
+            )
                 .onSuccess { msg ->
                     _workspaceState.value = _workspaceState.value.copy(statusMessage = msg)
                     refreshWorkspace()
@@ -268,7 +291,13 @@ class WorkspaceSecurityViewModel(private val container: MEndContainer) : ViewMod
             "${state.currentRelativeDir}/${name.trim()}"
         }
         viewModelScope.launch {
-            container.workspaceManager.writeFile(state.currentProject, path, initialContent, state.safTreeUri)
+            container.workspaceManager.writeFile(
+                projectName = state.currentProject,
+                relativePath = path,
+                content = initialContent,
+                safTreeUri = state.safTreeUri,
+                safParentDocId = if (state.safTreeUri != null) state.currentRelativeDir else null
+            )
                 .onSuccess { msg ->
                     _workspaceState.value = _workspaceState.value.copy(statusMessage = msg)
                     refreshWorkspace()

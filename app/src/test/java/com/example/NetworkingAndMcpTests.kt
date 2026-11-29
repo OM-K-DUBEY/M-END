@@ -225,4 +225,66 @@ class NetworkingAndMcpTests {
         skillRepo.updateGrantedPermissions("skill_code_architect", listOf(SkillPermission.WORKSPACE_READ))
         assertTrue(db.skillDao().getSkill("skill_code_architect")!!.grantedPermissionsJson.contains("WORKSPACE_READ"))
     }
+
+    @Test
+    fun `firebase gemini emits clear error when google-services is missing`() = runBlocking {
+        val provRepo = ProviderRepository(db.providerDao(), vault, context = context)
+        provRepo.ensureBuiltInProvider()
+        val builtIn = provRepo.getProvider("builtin_firebase_gemini")!!
+
+        val connCheck = provRepo.testConnection("builtin_firebase_gemini")
+        assertTrue(connCheck.isFailure)
+        assertTrue(connCheck.exceptionOrNull()?.message?.contains("google-services.json") == true)
+
+        val engine = AiExecutionEngine(context, provRepo)
+        val events = engine.streamChat(
+            provider = builtIn,
+            modelId = "gemini-3.8-flash",
+            history = listOf(ChatMessage("u1", "s1", MessageRole.USER, "hello")),
+            systemPrompt = "Test",
+            tools = emptyList()
+        ).toList()
+
+        val err = events.filterIsInstance<AiStreamEvent.Error>().firstOrNull()
+        assertTrue(err != null)
+        assertTrue(err!!.message.contains("google-services.json"))
+    }
+
+    @Test
+    fun `openai compatible handles full chat completions url and json fallback`() = runBlocking {
+        server.createContext("/api/v3/chat/completions") { ex ->
+            val respJson = """{"choices":[{"message":{"role":"assistant","content":"Doubao reply OK"}}]}""".toByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(200, respJson.size.toLong())
+            ex.responseBody.use { it.write(respJson) }
+        }
+
+        val provRepo = ProviderRepository(db.providerDao(), vault, context = context)
+        val prov = provRepo.saveCustomProvider(
+            name = "Ark Custom",
+            format = AiProviderFormat.OPENAI_COMPATIBLE,
+            baseUrl = "$baseUrl/api/v3/chat/completions",
+            apiKey = "ark-key",
+            modelDiscoveryEndpoint = "/models",
+            selectedModelId = "doubao-seed-2-0-pro-260215",
+            customHeadersJson = "{}",
+            temperature = 0.4f,
+            maxTokens = 1024,
+            supportsStreaming = true,
+            supportsTools = false,
+            supportsMultimodal = false
+        ).getOrThrow()
+
+        val engine = AiExecutionEngine(context, provRepo)
+        val events = engine.streamChat(
+            provider = prov,
+            modelId = "doubao-seed-2-0-pro-260215",
+            history = listOf(ChatMessage("u1", "s1", MessageRole.USER, "hello")),
+            systemPrompt = "Test",
+            tools = emptyList()
+        ).toList()
+
+        val completed = events.filterIsInstance<AiStreamEvent.Completed>().firstOrNull()
+        assertEquals("Doubao reply OK", completed?.fullText)
+    }
 }

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Base64
 import android.util.Log
 import com.example.aiprovider.ProviderRepository
+import com.example.core.ensureFirebaseInitialized
 import com.example.core.model.AiProviderConfig
 import com.example.core.model.AiProviderFormat
 import com.example.core.model.ChatMessage
@@ -144,6 +145,15 @@ class AiExecutionEngine(
         timeoutMs: Long,
         emit: suspend (AiStreamEvent) -> Unit
     ) {
+        if (!ensureFirebaseInitialized(context)) {
+            emit(
+                AiStreamEvent.Error(
+                    "Built-in Firebase Gemini is not configured in this build (missing google-services.json). " +
+                        "Add or select a Custom AI Provider (OpenAI-Compatible, Anthropic, or Gemini REST) in AI Providers."
+                )
+            )
+            return
+        }
         val functionDecls = tools.map { decl ->
             val schemaProps = decl.properties.mapValues { (_, pair) ->
                 when (pair.first.lowercase()) {
@@ -325,8 +335,11 @@ class AiExecutionEngine(
             }
         }
 
+        val openAiUrl = provider.baseUrl.trimEnd('/').let { base ->
+            if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+        }
         val reqBuilder = Request.Builder()
-            .url("${provider.baseUrl}/chat/completions")
+            .url(openAiUrl)
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
@@ -339,9 +352,15 @@ class AiExecutionEngine(
                 throw IllegalStateException("${provider.name} HTTP ${resp.code}: ${extractApiError(errBody, resp.message)}")
             }
 
-            if (!provider.supportsStreaming) {
+            val contentType = resp.header("Content-Type").orEmpty()
+            if (!provider.supportsStreaming || (contentType.contains("application/json", ignoreCase = true) && !contentType.contains("event-stream", ignoreCase = true))) {
                 val raw = resp.body?.string().orEmpty()
                 val obj = JSONObject(raw)
+                val apiErr = obj.optJSONObject("error")?.optString("message").orEmpty()
+                if (apiErr.isNotBlank()) {
+                    emit(AiStreamEvent.Error(apiErr))
+                    return@use
+                }
                 val choice = obj.optJSONArray("choices")?.optJSONObject(0)
                     ?: throw IllegalStateException("No completion choices returned.")
                 val message = choice.optJSONObject("message")
@@ -349,25 +368,35 @@ class AiExecutionEngine(
                 if (toolCalls.isNotEmpty()) {
                     emit(AiStreamEvent.ToolCallsRequested(toolCalls))
                 } else {
-                    val text = message?.optString("content").orEmpty()
-                    emit(AiStreamEvent.Completed(text))
+                    val text = if (message != null && !message.isNull("content")) message.optString("content") else ""
+                    if (text.isBlank()) {
+                        emit(AiStreamEvent.Error("${provider.name} returned an empty response."))
+                    } else {
+                        emit(AiStreamEvent.Completed(text))
+                    }
                 }
                 return@use
             }
 
             val source = resp.body?.source() ?: throw IllegalStateException("Empty stream body.")
             val textBuffer = StringBuilder()
+            val rawNonSseBuffer = StringBuilder()
             val toolArgBuffers = linkedMapOf<Int, Triple<String, String, StringBuilder>>() // idx -> (id, name, args)
 
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
-                if (!line.startsWith("data:")) continue
+                if (!line.startsWith("data:")) {
+                    if (line.trimStart().startsWith("{") || rawNonSseBuffer.isNotEmpty()) {
+                        rawNonSseBuffer.append(line)
+                    }
+                    continue
+                }
                 val data = line.removePrefix("data:").trim()
                 if (data == "[DONE]") break
                 val chunkObj = runCatching { JSONObject(data) }.getOrNull() ?: continue
                 val delta = chunkObj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                val deltaText = delta.optString("content")
-                if (deltaText.isNotEmpty() && deltaText != "null") {
+                val deltaText = if (delta.has("content") && !delta.isNull("content")) delta.optString("content") else ""
+                if (deltaText.isNotEmpty()) {
                     textBuffer.append(deltaText)
                     emit(AiStreamEvent.TextDelta(deltaText))
                 }
@@ -379,11 +408,12 @@ class AiExecutionEngine(
                         val existing = toolArgBuffers[idx]
                         val id = tc.optString("id").ifBlank { existing?.first ?: "call_$idx" }
                         val fn = tc.optJSONObject("function")
-                        val name = fn?.optString("name").orEmpty().ifBlank { existing?.second ?: "" }
-                        val argsChunk = fn?.optString("arguments").orEmpty()
+                        val name = if (fn != null && !fn.isNull("name")) fn.optString("name") else ""
+                        val resolvedName = name.ifBlank { existing?.second ?: "" }
+                        val argsChunk = if (fn != null && !fn.isNull("arguments")) fn.optString("arguments") else ""
                         val sb = existing?.third ?: StringBuilder()
                         sb.append(argsChunk)
-                        toolArgBuffers[idx] = Triple(id, name, sb)
+                        toolArgBuffers[idx] = Triple(id, resolvedName, sb)
                     }
                 }
             }
@@ -393,8 +423,19 @@ class AiExecutionEngine(
                     AiToolCall(id = id, name = name, argumentsJson = sb.toString().ifBlank { "{}" })
                 }
                 emit(AiStreamEvent.ToolCallsRequested(calls))
-            } else {
+            } else if (textBuffer.isNotEmpty()) {
                 emit(AiStreamEvent.Completed(textBuffer.toString()))
+            } else if (rawNonSseBuffer.isNotEmpty()) {
+                val parsed = runCatching { JSONObject(rawNonSseBuffer.toString()) }.getOrNull()
+                val msg = parsed?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                val fallbackText = if (msg != null && !msg.isNull("content")) msg.optString("content") else ""
+                if (fallbackText.isNotBlank()) {
+                    emit(AiStreamEvent.Completed(fallbackText))
+                } else {
+                    emit(AiStreamEvent.Error("${provider.name} returned an empty response."))
+                }
+            } else {
+                emit(AiStreamEvent.Error("${provider.name} returned an empty response."))
             }
         }
     }
@@ -410,10 +451,28 @@ class AiExecutionEngine(
         val apiKey = providerRepository.readApiKey(provider.id)
         if (apiKey.isBlank()) throw IllegalStateException("Missing API key for ${provider.name}.")
 
+        val mergedMsgs = mutableListOf<Pair<String, String>>()
+        history.filter { !it.isError }.forEach { msg ->
+            val role = if (msg.role == MessageRole.ASSISTANT) "assistant" else "user"
+            val bodyText = buildString {
+                if (msg.role == MessageRole.TOOL) append("[Tool Output]\n")
+                append(msg.content)
+                msg.attachments.filter { !it.isImage && !it.textPreview.isNullOrBlank() }.forEach { att ->
+                    append("\n\n[Attached File: ${att.name}]\n${att.textPreview}")
+                }
+            }.trim()
+            if (bodyText.isNotBlank()) {
+                if (mergedMsgs.isNotEmpty() && mergedMsgs.last().first == role) {
+                    val prev = mergedMsgs.removeAt(mergedMsgs.lastIndex)
+                    mergedMsgs += role to "${prev.second}\n\n$bodyText"
+                } else if (mergedMsgs.isNotEmpty() || role == "user") {
+                    mergedMsgs += role to bodyText
+                }
+            }
+        }
         val msgArr = JSONArray().apply {
-            history.filter { !it.isError }.forEach { msg ->
-                val role = if (msg.role == MessageRole.ASSISTANT) "assistant" else "user"
-                put(JSONObject().put("role", role).put("content", msg.content))
+            mergedMsgs.forEach { (role, contentText) ->
+                put(JSONObject().put("role", role).put("content", contentText))
             }
         }
         val payload = JSONObject().apply {
@@ -423,8 +482,11 @@ class AiExecutionEngine(
             put("messages", msgArr)
             put("stream", provider.supportsStreaming)
         }
+        val anthropicUrl = provider.baseUrl.trimEnd('/').let { base ->
+            if (base.endsWith("/messages")) base else "$base/messages"
+        }
         val reqBuilder = Request.Builder()
-            .url("${provider.baseUrl}/messages")
+            .url(anthropicUrl)
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
@@ -478,10 +540,19 @@ class AiExecutionEngine(
         val contents = JSONArray().apply {
             history.filter { !it.isError }.forEach { msg ->
                 val role = if (msg.role == MessageRole.ASSISTANT) "model" else "user"
-                put(JSONObject().apply {
-                    put("role", role)
-                    put("parts", JSONArray().put(JSONObject().put("text", msg.content)))
-                })
+                val textBody = buildString {
+                    if (msg.role == MessageRole.TOOL) append("[Tool Output]\n")
+                    append(msg.content)
+                    msg.attachments.filter { !it.isImage && !it.textPreview.isNullOrBlank() }.forEach { att ->
+                        append("\n\n[Attached File: ${att.name}]\n${att.textPreview}")
+                    }
+                }.trim()
+                if (textBody.isNotBlank()) {
+                    put(JSONObject().apply {
+                        put("role", role)
+                        put("parts", JSONArray().put(JSONObject().put("text", textBody)))
+                    })
+                }
             }
         }
         val payload = JSONObject().apply {
@@ -490,8 +561,11 @@ class AiExecutionEngine(
             put("generationConfig", JSONObject().put("temperature", provider.temperature.toDouble()))
         }
         val model = modelId.ifBlank { provider.selectedModelId }
+        val geminiUrl = provider.baseUrl.trimEnd('/').let { base ->
+            if (base.contains(":generateContent")) base else "$base/models/$model:generateContent"
+        }
         val reqBuilder = Request.Builder()
-            .url("${provider.baseUrl}/models/$model:generateContent")
+            .url(geminiUrl)
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json")
@@ -510,7 +584,13 @@ class AiExecutionEngine(
             val text = (0 until (parts?.length() ?: 0)).joinToString("") { idx ->
                 parts?.optJSONObject(idx)?.optString("text").orEmpty()
             }
-            emit(AiStreamEvent.Completed(text))
+            if (text.isBlank()) {
+                val blockReason = obj.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+                val errMsg = if (blockReason.isNotBlank()) "Gemini blocked prompt: $blockReason" else "${provider.name} returned an empty response."
+                emit(AiStreamEvent.Error(errMsg))
+            } else {
+                emit(AiStreamEvent.Completed(text))
+            }
         }
     }
 

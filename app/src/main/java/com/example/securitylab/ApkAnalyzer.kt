@@ -484,6 +484,7 @@ class ApkAnalyzer(private val context: Context) {
                 0x0001 -> {
                     // ResStringPool_header
                     val stringCount = buf.int
+                    if (stringCount < 0 || stringCount > 100_000 || buf.remaining() < stringCount * 4) break
                     buf.int // styleCount
                     val flags = buf.int
                     val stringsStart = buf.int
