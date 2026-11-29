@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="obsidian">#FF07090C</color>
+    <color name="charcoal">#FF12161D</color>
+    <color name="subtle_cyan">#FF38BDF8</color>
+    <color name="ice_blue">#FF7DD3FC</color>
+    <color name="silver">#FFB8C4D4</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

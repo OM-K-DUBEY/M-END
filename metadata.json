@@ -1,0 +1,6 @@
+{
+  "name": "M-END",
+  "description": "AI-powered mobile workstation featuring an AI assistant, GitHub Skills Hub, coding workspace, Security Lab, voice control, custom AI providers, and MCP server integration by Hackerwibes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
